@@ -26,11 +26,17 @@ Then open `dist/index.html` in any browser (double-click it, or
   including common irregular plurals (`people` → `Person`, `children` → `Child`,
   `leaves` → `Leaf`, `knives` → `Knife`).
 - Non-identifier keys are quoted (`"first-name": string`).
+- **Literal unions** (opt-in): the scalar elements of an array can be inferred
+  as a union of literals — `["admin", "author"]` → `("admin" | "author")[]`
+  instead of `string[]`. Values are de-duplicated, and an array contributing
+  more than 12 distinct literals widens back to its base type. Object fields are
+  left widened, since a single sample doesn't establish an enum.
 
 ### Options
 
 Root type name · `interface` vs `type` · `unknown` vs `any` for empty arrays ·
-`readonly` properties · `export` declarations.
+`readonly` properties · `export` declarations · `literal unions` from array
+elements.
 
 ## Project layout
 

@@ -17,6 +17,12 @@ export interface Options {
   readonly: boolean;
   /** Prefix every declaration with `export`. */
   export: boolean;
+  /**
+   * Infer literal unions from the scalar elements of arrays: `["a", "b"]`
+   * becomes `("a" | "b")[]` rather than `string[]`. Object fields are left
+   * widened — a single sample doesn't establish an enum.
+   */
+  literalUnions: boolean;
   /** Indentation string per level. */
   indent: string;
 }
@@ -27,13 +33,21 @@ export const defaultOptions: Options = {
   unknownType: "unknown",
   readonly: false,
   export: false,
+  literalUnions: false,
   indent: "  ",
 };
+
+/**
+ * Distinct literals an array may contribute before the union is widened back
+ * to its base type. Keeps enum-like fields precise without letting a
+ * high-cardinality list explode into an unusable union.
+ */
+const LITERAL_CAP = 12;
 
 /* ---------- raw type model (pre-registration) ---------- */
 
 type Raw =
-  | { kind: "primitive"; name: "string" | "number" | "boolean" | "null" }
+  | { kind: "primitive"; name: "string" | "number" | "boolean" | "null"; literal?: string | number }
   | { kind: "unknown" }
   | { kind: "array"; element: Raw }
   | { kind: "object"; fields: Map<string, Field>; hint: string }
@@ -48,7 +62,7 @@ interface Field {
 
 export function jsonToTs(value: unknown, options: Partial<Options> = {}): string {
   const opts = { ...defaultOptions, ...options };
-  const raw = infer(value, opts.rootName);
+  const raw = infer(value, opts.rootName, opts, false);
 
   const reg = new Registry(opts);
 
@@ -76,24 +90,30 @@ export function jsonToTs(value: unknown, options: Partial<Options> = {}): string
 
 /* ---------- phase 1: infer raw tree ---------- */
 
-function infer(value: unknown, hint: string): Raw {
+/**
+ * `asLiteral` is set only when the value is a direct scalar element of an
+ * array; there a string/number carries its concrete value so `combine` can
+ * fold the siblings into a literal union. Everywhere else scalars widen.
+ */
+function infer(value: unknown, hint: string, opts: Options, asLiteral: boolean): Raw {
   if (value === null) return { kind: "primitive", name: "null" };
   const t = typeof value;
-  if (t === "string") return { kind: "primitive", name: "string" };
-  if (t === "number") return { kind: "primitive", name: "number" };
+  const lit = asLiteral && opts.literalUnions;
+  if (t === "string") return { kind: "primitive", name: "string", literal: lit ? (value as string) : undefined };
+  if (t === "number") return { kind: "primitive", name: "number", literal: lit ? (value as number) : undefined };
   if (t === "boolean") return { kind: "primitive", name: "boolean" };
 
   if (Array.isArray(value)) {
     if (value.length === 0) return { kind: "array", element: { kind: "unknown" } };
     const elemHint = singularize(hint);
-    const element = combine(value.map((v) => infer(v, elemHint)));
+    const element = combine(value.map((v) => infer(v, elemHint, opts, true)));
     return { kind: "array", element };
   }
 
   if (t === "object") {
     const fields = new Map<string, Field>();
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-      fields.set(key, { type: infer(v, key), optional: false });
+      fields.set(key, { type: infer(v, key, opts, false), optional: false });
     }
     return { kind: "object", fields, hint };
   }
@@ -119,7 +139,7 @@ function combine(branches: Raw[]): Raw {
   if (arrays.length) result.push({ kind: "array", element: combine(arrays.map((a) => a.element)) });
 
   const seen = new Set<string>();
-  for (const r of rest) {
+  for (const r of capLiterals(rest)) {
     const sig = signature(r);
     if (seen.has(sig)) continue;
     seen.add(sig);
@@ -131,6 +151,32 @@ function combine(branches: Raw[]): Raw {
   const final = concrete.length ? concrete : result;
 
   return final.length === 1 ? final[0] : { kind: "union", members: final };
+}
+
+/**
+ * Guard against literal-union explosion: if a base type contributes more than
+ * `LITERAL_CAP` distinct literals, widen all of them back to that base. Literals
+ * only ever appear among primitives, so this operates on `combine`'s `rest`.
+ */
+function capLiterals(members: Raw[]): Raw[] {
+  const counts = new Map<string, number>();
+  for (const m of members) {
+    if (m.kind === "primitive" && m.literal !== undefined) {
+      counts.set(m.name, (counts.get(m.name) ?? 0) + 1);
+    }
+  }
+  const over = new Set([...counts].filter(([, c]) => c > LITERAL_CAP).map(([name]) => name));
+  if (over.size === 0) return members;
+
+  const out: Raw[] = [];
+  for (const m of members) {
+    if (m.kind === "primitive" && m.literal !== undefined && over.has(m.name)) {
+      out.push({ kind: "primitive", name: m.name });
+    } else {
+      out.push(m);
+    }
+  }
+  return out;
 }
 
 /** Unify object shapes: union of keys; a key absent from any becomes optional. */
@@ -159,7 +205,7 @@ function mergeObjects(objects: Extract<Raw, { kind: "object" }>[]): Raw {
 /* ---------- phase 3: register objects as named interfaces ---------- */
 
 type Ref =
-  | { kind: "primitive"; name: string }
+  | { kind: "primitive"; name: string; literal?: string | number }
   | { kind: "unknown" }
   | { kind: "array"; element: Ref }
   | { kind: "object"; name: string }
@@ -260,7 +306,7 @@ function resolveRootObject(
 function resolve(node: Raw, hint: string, reg: Registry): Ref {
   switch (node.kind) {
     case "primitive":
-      return { kind: "primitive", name: node.name };
+      return { kind: "primitive", name: node.name, literal: node.literal };
     case "unknown":
       return { kind: "unknown" };
     case "array":
@@ -284,6 +330,9 @@ function resolve(node: Raw, hint: string, reg: Registry): Ref {
 function render(ref: Ref, opts: Options): string {
   switch (ref.kind) {
     case "primitive":
+      if (ref.literal !== undefined) {
+        return typeof ref.literal === "string" ? JSON.stringify(ref.literal) : String(ref.literal);
+      }
       return ref.name;
     case "unknown":
       return opts.unknownType;
@@ -303,7 +352,7 @@ function render(ref: Ref, opts: Options): string {
 function signature(node: Raw): string {
   switch (node.kind) {
     case "primitive":
-      return node.name;
+      return node.literal !== undefined ? `${node.name}=${JSON.stringify(node.literal)}` : node.name;
     case "unknown":
       return "unknown";
     case "array":
@@ -327,7 +376,7 @@ function shapeSignature(shape: EmittedShape): string {
 function refSignature(ref: Ref): string {
   switch (ref.kind) {
     case "primitive":
-      return ref.name;
+      return ref.literal !== undefined ? `${ref.name}=${JSON.stringify(ref.literal)}` : ref.name;
     case "unknown":
       return "unknown";
     case "object":

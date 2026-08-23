@@ -86,6 +86,45 @@ test("irregular plurals singularize for element names", () => {
   assert.match(knives, /knives: Knife\[\];/);
 });
 
+test("literalUnions: array of strings → literal union element", () => {
+  const out = jsonToTs({ roles: ["admin", "author", "admin"] }, { literalUnions: true });
+  // Distinct literals only, first-seen order preserved.
+  assert.match(out, /roles: \("admin" \| "author"\)\[\];/);
+});
+
+test("literalUnions: numeric literals too", () => {
+  const out = jsonToTs({ codes: [1, 2, 3] }, { literalUnions: true });
+  assert.match(out, /codes: \(1 \| 2 \| 3\)\[\];/);
+});
+
+test("literalUnions off by default: array of strings stays widened", () => {
+  const out = jsonToTs({ roles: ["admin", "author"] });
+  assert.match(out, /roles: string\[\];/);
+});
+
+test("literalUnions leaves object-field scalars widened (one sample is no enum)", () => {
+  const out = jsonToTs({ status: "active", n: 1 }, { literalUnions: true });
+  assert.match(out, /status: string;/);
+  assert.match(out, /n: number;/);
+});
+
+test("literalUnions: single distinct literal collapses to that literal", () => {
+  const out = jsonToTs({ kinds: ["a", "a"] }, { literalUnions: true });
+  assert.match(out, /kinds: "a"\[\];/);
+});
+
+test("literalUnions: high-cardinality arrays widen back to the base type", () => {
+  const many = Array.from({ length: 20 }, (_, i) => `v${i}`);
+  const out = jsonToTs({ tags: many }, { literalUnions: true });
+  assert.match(out, /tags: string\[\];/);
+});
+
+test("literalUnions: array-of-objects keeps its field scalars widened", () => {
+  const out = jsonToTs({ items: [{ tag: "x" }, { tag: "y" }] }, { literalUnions: true });
+  // The array element is an object, not a scalar — its `tag` field stays `string`.
+  assert.match(out, /interface Item \{\s*tag: string;\s*\}/);
+});
+
 test("root primitive → type alias", () => {
   assert.equal(jsonToTs(42, { rootName: "N" }).trim(), "type N = number;");
 });
