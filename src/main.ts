@@ -17,6 +17,7 @@ const controls = {
   unknownType: $<HTMLSelectElement>("unknownType"),
   readonly: $<HTMLInputElement>("readonly"),
   export: $<HTMLInputElement>("export"),
+  literalUnions: $<HTMLInputElement>("literalUnions"),
 };
 
 const SAMPLE = {
@@ -38,6 +39,7 @@ function currentOptions(): Partial<Options> {
     unknownType: controls.unknownType.value as Options["unknownType"],
     readonly: controls.readonly.checked,
     export: controls.export.checked,
+    literalUnions: controls.literalUnions.checked,
   };
 }
 
